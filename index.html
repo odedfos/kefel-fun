@@ -309,6 +309,13 @@ button{font-family:inherit;color:inherit;touch-action:manipulation;cursor:pointe
 .mcard{background:#fff;border-radius:26px;padding:20px 18px;width:100%;max-width:420px;max-height:88vh;overflow:auto;animation:pop .3s;display:flex;flex-direction:column;gap:12px}
 .mcard h2{margin:0;text-align:center}
 .mcard p{margin:0;line-height:1.5;text-align:center}
+.qrwrap{width:min(100%,250px);align-self:center;background:linear-gradient(135deg,#8b5cf6,#d946ef 55%,#f472b6);border-radius:28px;padding:12px 12px 8px;box-shadow:0 6px 18px rgba(124,58,237,.35)}
+.qrcard{background:#fff;border-radius:18px;padding:8px}
+.qrcard svg{display:block;width:100%;height:auto}
+.qrurl{direction:ltr;text-align:center;color:#fff;font-weight:700;font-size:.85rem;margin-top:6px;word-break:break-all}
+.qrsteps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.qrsteps li{display:flex;align-items:center;gap:10px;background:#faf5ff;border-radius:16px;padding:8px 10px;line-height:1.35;font-size:.95rem}
+.qrsteps .n{flex:none;width:30px;height:30px;border-radius:50%;background:linear-gradient(180deg,#a78bfa,var(--pri));color:#fff;font-weight:800;display:grid;place-items:center}
 .chips{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;direction:ltr}
 .chip{border:3px solid var(--line);background:#fff;border-radius:14px;font-size:1.3rem;font-weight:800;height:52px}
 .chip.on{background:var(--pri);border-color:var(--pri);color:#fff}
@@ -2738,10 +2745,12 @@ async function openShare() {
   modal(`<h2>📤 שיתוף עם חברים</h2>
     <img id="shareImg" alt="התמונה לשיתוף" style="width:100%;border-radius:18px;box-shadow:0 4px 14px rgba(0,0,0,.15)">
     <button class="btn big green" id="shWa">💬 שליחה בווטסאפ</button>
+    <button class="btn big primary" id="shQr">📱 קוד QR לסריקה (בלי ווטסאפ)</button>
     <button class="btn" id="shDl">⬇️ שמירת התמונה</button>
     <p class="muted" id="shNote">${canFile ? 'בחלון השיתוף בחרו בווטסאפ ובחבר או בקבוצה.' : 'התמונה תישמר במכשיר, ואז ייפתח ווטסאפ – צרפו אליו את התמונה מהגלריה.'}</p>
     <button class="btn" onclick="closeModal()">סגירה</button>`);
   $('#shareImg').src = URL.createObjectURL(blob);
+  $('#shQr').onclick = () => { SND.tap(); openQR(); };
   $('#shDl').onclick = () => { track('share-save'); download(blob); $('#shNote').textContent = 'התמונה נשמרה! 📸'; };
   $('#shWa').onclick = async () => {
     track('share-whatsapp');
@@ -2755,6 +2764,162 @@ async function openShare() {
   };
 }
 $('#goShare').onclick = () => { SND.tap(); openShare(); };
+
+/* ---------- QR code (for friends without WhatsApp: scan with the camera and play) ---------- */
+// small QR encoder: byte mode, error level H (so the coin in the middle doesn't hurt), versions 1-10
+const QR = (() => {
+  const ECC = [0, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28], BLK = [0, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8];
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z; };
+  const rawMods = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const a = Math.floor(v / 7) + 2; r -= (25 * a - 10) * a - 55; if (v >= 7) r -= 36; } return r; };
+  const dataCw = v => Math.floor(rawMods(v) / 8) - ECC[v] * BLK[v];
+  function rsDiv(d) { const r = Array(d).fill(0); r[d - 1] = 1; let root = 1; for (let i = 0; i < d; i++) { for (let j = 0; j < d; j++) { r[j] = mul(r[j], root); if (j + 1 < d) r[j] ^= r[j + 1]; } root = mul(root, 2); } return r; }
+  function rsRem(data, div) { const r = div.map(() => 0); data.forEach(b => { const f = b ^ r.shift(); r.push(0); div.forEach((c, i) => r[i] ^= mul(c, f)); }); return r; }
+  function alignPos(v, n) { if (v === 1) return []; const a = Math.floor(v / 7) + 2, step = Math.ceil((v * 4 + 4) / (a * 2 - 2)) * 2, r = [6]; for (let p = n - 7; r.length < a; p -= step) r.splice(1, 0, p); return r; }
+  function penalty(m, n) {
+    let p = 0, dark = 0;
+    const lines = [];
+    for (let i = 0; i < n; i++) { let a = '', b = ''; for (let j = 0; j < n; j++) { a += m[i][j] ? 1 : 0; b += m[j][i] ? 1 : 0; } lines.push(a, b); }
+    lines.forEach(l => {
+      (l.match(/0{5,}|1{5,}/g) || []).forEach(run => p += run.length - 2);
+      const s = '0000' + l + '0000';
+      for (let i = 0; i + 11 <= s.length; i++) { const t = s.substr(i, 11); if (t === '00001011101' || t === '10111010000') p += 40; }
+    });
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      if (m[y][x]) dark++;
+      if (y < n - 1 && x < n - 1 && m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) p += 3;
+    }
+    return p + Math.max(0, Math.ceil(Math.abs(dark * 20 - n * n * 10) / (n * n)) - 1) * 10;
+  }
+  return function encode(text) {
+    const bytes = [...new TextEncoder().encode(text)];
+    let v = 1; while (v <= 10 && 4 + (v < 10 ? 8 : 16) + bytes.length * 8 > dataCw(v) * 8) v++;
+    if (v > 10) throw new Error('QR text too long');
+    // data bits
+    const bits = [], put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    put(4, 4); put(bytes.length, v < 10 ? 8 : 16); bytes.forEach(b => put(b, 8));
+    const cap = dataCw(v) * 8;
+    put(0, Math.min(4, cap - bits.length)); put(0, (8 - bits.length % 8) % 8);
+    for (let pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    const data = []; for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+    // error correction blocks, interleaved
+    const nb = BLK[v], el = ECC[v], raw = Math.floor(rawMods(v) / 8), nShort = nb - raw % nb, shortLen = Math.floor(raw / nb), div = rsDiv(el), blocks = [];
+    for (let i = 0, k = 0; i < nb; i++) {
+      const d = data.slice(k, k + shortLen - el + (i < nShort ? 0 : 1)); k += d.length;
+      const e = rsRem(d, div); if (i < nShort) d.push(0); blocks.push(d.concat(e));
+    }
+    const cw = [];
+    for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== shortLen - el || j >= nShort) cw.push(b[i]); });
+    // function patterns
+    const n = v * 4 + 17, M = [...Array(n)].map(() => Array(n).fill(false)), FN = [...Array(n)].map(() => Array(n).fill(false));
+    const set = (x, y, d) => { M[y][x] = d; FN[y][x] = true; };
+    for (let i = 0; i < n; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    [[3, 3], [n - 4, 3], [3, n - 4]].forEach(([cx, cy]) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy)); if (x >= 0 && x < n && y >= 0 && y < n) set(x, y, d !== 2 && d !== 4); } });
+    const ap = alignPos(v, n), last = ap.length - 1;
+    ap.forEach((ax, i) => ap.forEach((ay, j) => { if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+    const format = mask => {
+      const d = (2 << 3) | mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+      const b = ((d << 10) | r) ^ 0x5412, bit = i => ((b >>> i) & 1) === 1;
+      for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+      set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+      for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+      for (let i = 0; i < 8; i++) set(n - 1 - i, 8, bit(i));
+      for (let i = 8; i < 15; i++) set(8, n - 15 + i, bit(i));
+      set(8, n - 8, true);
+    };
+    format(0);
+    if (v >= 7) { let r = v; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25); const b = (v << 12) | r; for (let i = 0; i < 18; i++) { const d = ((b >>> i) & 1) === 1, a = n - 11 + i % 3, c = Math.floor(i / 3); set(a, c, d); set(c, a, d); } }
+    // place the codewords in the zigzag
+    for (let right = n - 1, i = 0; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < n; vert++) for (let j = 0; j < 2; j++) {
+        const x = right - j, y = ((right + 1) & 2) === 0 ? n - 1 - vert : vert;
+        if (!FN[y][x] && i < cw.length * 8) { M[y][x] = ((cw[i >>> 3] >>> (7 - (i & 7))) & 1) === 1; i++; }
+      }
+    }
+    // pick the mask with the lowest penalty
+    const MASKS = [(x, y) => (x + y) % 2, (x, y) => y % 2, (x, y) => x % 3, (x, y) => (x + y) % 3, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2,
+      (x, y) => x * y % 2 + x * y % 3, (x, y) => (x * y % 2 + x * y % 3) % 2, (x, y) => ((x + y) % 2 + x * y % 3) % 2];
+    const apply = k => { for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (!FN[y][x] && MASKS[k](x, y) === 0) M[y][x] = !M[y][x]; };
+    let best = 0, bestP = Infinity;
+    for (let k = 0; k < 8; k++) { apply(k); format(k); const p = penalty(M, n); if (p < bestP) { bestP = p; best = k; } apply(k); }
+    apply(best); format(best);
+    return M;
+  };
+})();
+const GAME_URL = /^https?:$/.test(location.protocol) && !/^(localhost|127\.|10\.|192\.168\.)/.test(location.hostname)
+  ? location.origin + location.pathname.replace(/index\.html$/, '') : 'https://odedfos.github.io/kefel-fun/';
+// the QR drawn as a pretty SVG: rounded dots, round "eyes" in purple-pink and a gold coin in the middle
+function qrSVG(text) {
+  const M = QR(text), n = M.length, q = 3, S = n + q * 2, c = S / 2, lr = n > 30 ? 4.4 : 3.6;
+  const eye = (x, y) => x < 8 && y < 8 || x >= n - 8 && y < 8 || x < 8 && y >= n - 8;
+  let dots = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (!M[y][x] || eye(x, y) || Math.hypot(x + q + .5 - c, y + q + .5 - c) < lr) continue;
+    dots += `M${x + q + .3} ${y + q + .04}h.4a.26 .26 0 0 1 .26 .26v.4a.26 .26 0 0 1-.26 .26h-.4a.26 .26 0 0 1-.26-.26v-.4a.26 .26 0 0 1 .26-.26z`;
+  }
+  const eyes = [[0, 0], [n - 7, 0], [0, n - 7]].map(([x, y]) => { x += q; y += q; return `
+    <path fill="url(#qrEye)" fill-rule="evenodd" d="M${x + 2} ${y}h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM${x + 2} ${y + 1}a1 1 0 0 0-1 1v3a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1z"/>
+    <rect x="${x + 2}" y="${y + 2}" width="3" height="3" rx="1" fill="#4c1d95"/>`; }).join('');
+  const cr = lr - 1.1;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${S} ${S}" role="img" aria-label="קוד QR למשחק">
+  <defs>
+    <linearGradient id="qrDot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b21b6"/><stop offset="1" stop-color="#9d174d"/></linearGradient>
+    <linearGradient id="qrEye" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#db2777"/></linearGradient>
+    <radialGradient id="qrCoin" cx=".38" cy=".35" r=".75"><stop offset="0" stop-color="#fff7c2"/><stop offset=".55" stop-color="#facc15"/><stop offset="1" stop-color="#ca8a04"/></radialGradient>
+  </defs>
+  <rect width="${S}" height="${S}" fill="#fff"/>
+  <path fill="url(#qrDot)" d="${dots}"/>${eyes}
+  <circle cx="${c}" cy="${c}" r="${cr}" fill="url(#qrCoin)" stroke="#a16207" stroke-width=".3"/>
+  <circle cx="${c}" cy="${c}" r="${cr - .7}" fill="none" stroke="#a16207" stroke-width=".15" stroke-dasharray=".35 .25" opacity=".7"/>
+  <path d="${[...Array(10)].map((_, i) => { const a = Math.PI * i / 5 - Math.PI / 2, r = i % 2 ? .62 : 1.45; return (i ? 'L' : 'M') + (c + r * Math.cos(a)).toFixed(2) + ' ' + (c + r * Math.sin(a)).toFixed(2); }).join('')}z" fill="#fff7c2" stroke="#a16207" stroke-width=".22" stroke-linejoin="round"/>
+</svg>`;
+}
+// a printable / sendable picture of the QR with the instructions
+async function makeQrCard() {
+  try { await document.fonts.load(FONT(800, 40)); } catch (e) {}
+  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#8b5cf6'); g.addColorStop(.55, '#d946ef'); g.addColorStop(1, '#f472b6');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.fillStyle = 'rgba(255,255,255,.18)';
+  [[90, 60, 30], [990, 120, 22], [1010, 1290, 40], [60, 1250, 26], [540, 30, 14]].forEach(([a, b, r]) => { x.beginPath(); x.arc(a, b, r, 0, 7); x.fill(); });
+  x.direction = 'rtl'; x.textAlign = 'center';
+  x.fillStyle = '#fff'; x.font = FONT(800, 62); x.fillText('כפל-כיף 🪙', W / 2, 92);
+  x.fillStyle = '#fff'; rrect(x, 50, 125, W - 100, 1135, 50); x.fill();
+  x.fillStyle = '#2e1065'; x.font = FONT(800, 54); x.fillText('סורקים ובואו לשחק! 📱', W / 2, 215);
+  const qs = 660, img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qrSVG(GAME_URL).replace('<svg ', `<svg width="${qs * 2}" height="${qs * 2}" `)); });
+  x.drawImage(img, (W - qs) / 2, 250, qs, qs);
+  x.font = FONT(600, 30); x.fillStyle = '#6b5b95'; x.direction = 'ltr'; x.fillText(GAME_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''), W / 2, 950); x.direction = 'rtl';
+  ['1. פותחים את המצלמה בטלפון או בטאבלט', '2. מכוונים אל הריבוע (לא צריך לצלם)', '3. לוחצים על הקישור שמופיע – והמשחק נפתח!'].forEach((s, i) => {
+    x.fillStyle = '#faf5ff'; rrect(x, 110, 985 + i * 88, W - 220, 72, 36); x.fill();
+    x.fillStyle = '#4c1d95'; x.font = FONT(700, 34); x.fillText(s, W / 2, 1033 + i * 88);
+  });
+  x.fillStyle = '#fff'; x.font = FONT(800, 38); x.fillText('בלי ווטסאפ ובלי להתקין כלום 🎉', W / 2, 1318);
+  return new Promise(res => c.toBlob(res, 'image/png'));
+}
+function openQR() {
+  track('share-qr');
+  modal(`<h2>📱 סורקים ומשחקים!</h2>
+    <p class="muted">אין לחבר ווטסאפ? אפשר פשוט לסרוק את הקוד</p>
+    <div class="qrwrap"><div class="qrcard">${qrSVG(GAME_URL)}</div><div class="qrurl">${GAME_URL.replace(/^https?:\/\//, '').replace(/\/$/, '')}</div></div>
+    <ol class="qrsteps">
+      <li><span class="n">1</span><span>📷 <b>פותחים את המצלמה</b> בטלפון</span></li>
+      <li><span class="n">2</span><span>🎯 <b>מכוונים אל הקוד</b> – בלי לצלם</span></li>
+      <li><span class="n">3</span><span>👆 <b>לוחצים על הקישור</b> – ומשחקים!</span></li>
+    </ol>
+    <p class="muted" id="qrNote">💡 אפשר גם לשמור את הקוד, להדפיס ולתלות בכיתה</p>
+    <button class="btn" id="qrDl">⬇️ שמירת הקוד כתמונה</button>
+    <div class="row"><button class="btn" id="qrBack">→ חזרה</button><button class="btn" onclick="closeModal()">סגירה</button></div>`);
+  $('#qrBack').onclick = () => { SND.tap(); openShare(); };
+  $('#qrDl').onclick = async () => {
+    track('share-qr-save');
+    let blob; try { blob = await makeQrCard(); } catch (e) { blob = null; }
+    if (!blob) { $('#qrNote').textContent = 'לא הצלחנו לשמור בדפדפן הזה – אפשר לצלם את המסך 📸'; return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kefel-kif-qr.png';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $('#qrNote').textContent = 'הקוד נשמר! 📸';
+  };
+}
 
 /* ---------- topics ---------- */
 function statLine(id) { const s = S.stats[id]; if (!s || !s.t) return ''; return `<span class="ts">${s.c} מתוך ${s.t} בניסיון ראשון</span>`; }
